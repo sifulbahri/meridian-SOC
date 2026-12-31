@@ -35,6 +35,7 @@ import {
   SeverityLabel,
   SimulatedNotice,
 } from '../shared/SocPrimitives';
+import { SecuronixStacksPanel } from '../shared/SecuronixStacksPanel';
 import {
   computeAlertSla,
   computeUrgencyScore,
@@ -52,7 +53,7 @@ import {
   formatTimestamp,
 } from '../../utils/socHelpers';
 
-type CenterTab = 'queue' | 'groups' | 'sla' | 'suppressions';
+type CenterTab = 'stacks' | 'queue' | 'groups' | 'sla' | 'suppressions';
 type GroupByField = 'detectionRule' | 'sourceIp' | 'hostname' | 'mitreTechniqueId';
 type ExpiryOption = '1h' | '4h' | '24h' | '7d' | 'never';
 
@@ -89,7 +90,7 @@ export const AlertCenter: React.FC = () => {
     pushToast,
   } = useSoc();
 
-  const [tab, setTab] = useState<CenterTab>('queue');
+  const [tab, setTab] = useState<CenterTab>('stacks');
   const [query, setQuery] = useState('');
   const [severityFilter, setSeverityFilter] = useState<Severity | 'All'>('All');
   const [unackOnly, setUnackOnly] = useState(false);
@@ -375,6 +376,7 @@ export const AlertCenter: React.FC = () => {
           <div className="flex items-center gap-1 p-1 bg-[#0E1524] border border-[#1F2A3F] rounded-lg overflow-x-auto">
             {(
               [
+                { id: 'stacks', label: 'Stacks & Violators', count: (state.alertStacks || []).length },
                 { id: 'queue', label: 'Priority Queue', count: filteredQueue.length },
                 { id: 'groups', label: 'Correlated Groups', count: groupedClusters.length },
                 { id: 'sla', label: 'SLA Watchlist', count: slaWatchlist.length },
@@ -593,6 +595,9 @@ export const AlertCenter: React.FC = () => {
           </div>
         )}
       </Panel>
+
+      {/* TAB 0: SECURONIX STACKS & HUAWEI WAF INVESTIGATION */}
+      {tab === 'stacks' && <SecuronixStacksPanel />}
 
       {/* TAB 1: PRIORITY QUEUE */}
       {tab === 'queue' && (

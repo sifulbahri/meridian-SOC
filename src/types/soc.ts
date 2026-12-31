@@ -145,6 +145,19 @@ export interface AlertSuppressionRule {
   expiresAt: string | null;
 }
 
+export interface AlertStack {
+  id: string;
+  name: string;
+  kind: 'Violations' | 'Violators';
+  group: 'securonix' | 'custom';
+  active?: boolean;
+  filterService?: IntegratedService | 'All';
+  filterSeverity?: Severity | 'All';
+  filterKeyword?: string;
+  timeWindow?: '24h' | '7d' | 'all';
+  description?: string;
+}
+
 export interface SiemEvent {
   id: string;
   timestamp: string;
@@ -357,5 +370,7 @@ export interface SocState {
   urlAnalysisHistory?: UrlAnalysisRecord[];
   alertCenterReadIds?: string[];
   alertSuppressions?: AlertSuppressionRule[];
+  alertStacks?: AlertStack[];
+  wafChecklistState?: Record<string, string[]>;
   settings: SocSettings;
 }

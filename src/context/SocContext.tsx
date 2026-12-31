@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
+  AlertStack,
   AlertStatus,
   AlertSuppressionRule,
   AssistantMessage,
@@ -21,6 +22,11 @@ import {
   UrlAnalysisRecord,
 } from '../types/soc';
 import { INITIAL_SOC_STATE } from '../data/seedData';
+import {
+  SEED_ALERT_STACKS,
+  SEED_HUAWEI_WAF_ALERTS,
+  SEED_HUAWEI_WAF_EVENTS,
+} from '../data/securonixWafSeed';
 import {
   buildSimulatedDossier,
   detectIocType,
@@ -93,6 +99,9 @@ interface SocContextValue {
   markAllAlertsRead: () => void;
   addAlertSuppression: (rule: Omit<AlertSuppressionRule, 'id' | 'createdAt' | 'createdBy'>) => void;
   removeAlertSuppression: (ruleId: string) => void;
+  saveAlertStack: (stack: AlertStack) => void;
+  deleteAlertStack: (stackId: string) => void;
+  toggleChecklistStep: (policyKey: string, stepId: string) => void;
 
   // SIEM events
   injectSimulatedEvent: () => void;
@@ -164,13 +173,36 @@ function loadInitialState(): SocState {
     if (!parsed || !Array.isArray(parsed.alerts) || !Array.isArray(parsed.incidents)) {
       return INITIAL_SOC_STATE;
     }
+    const needsWafMigration = !Array.isArray(parsed.alertStacks);
+    const existingAlertIds = new Set(parsed.alerts.map((a) => a.id));
+    const existingEventIds = new Set((parsed.siemEvents || []).map((e) => e.id));
+    const mergedAlerts = needsWafMigration
+      ? [
+          ...SEED_HUAWEI_WAF_ALERTS.filter((a) => !existingAlertIds.has(a.id)),
+          ...parsed.alerts,
+        ]
+      : parsed.alerts;
+    const mergedEvents = needsWafMigration
+      ? [
+          ...SEED_HUAWEI_WAF_EVENTS.filter((e) => !existingEventIds.has(e.id)),
+          ...(parsed.siemEvents || []),
+        ]
+      : parsed.siemEvents || [];
+
     return {
       ...INITIAL_SOC_STATE,
       ...parsed,
+      alerts: mergedAlerts,
+      siemEvents: mergedEvents,
       importHistory: Array.isArray(parsed.importHistory) ? parsed.importHistory : [],
       urlAnalysisHistory: Array.isArray(parsed.urlAnalysisHistory) ? parsed.urlAnalysisHistory : [],
       alertCenterReadIds: Array.isArray(parsed.alertCenterReadIds) ? parsed.alertCenterReadIds : [],
       alertSuppressions: Array.isArray(parsed.alertSuppressions) ? parsed.alertSuppressions : [],
+      alertStacks: Array.isArray(parsed.alertStacks) ? parsed.alertStacks : SEED_ALERT_STACKS,
+      wafChecklistState:
+        parsed.wafChecklistState && typeof parsed.wafChecklistState === 'object'
+          ? parsed.wafChecklistState
+          : {},
       settings: {
         ...INITIAL_SOC_STATE.settings,
         ...(parsed.settings || {}),
@@ -743,6 +775,49 @@ export const SocProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     },
     [pushToast]
   );
+
+  const saveAlertStack = useCallback(
+    (stack: AlertStack) => {
+      setState((prev) => {
+        const current = prev.alertStacks || SEED_ALERT_STACKS;
+        const exists = current.some((s) => s.id === stack.id);
+        const next = exists
+          ? current.map((s) => (s.id === stack.id ? stack : s))
+          : [...current, stack];
+        return { ...prev, alertStacks: next };
+      });
+      pushToast(`Saved stack "${stack.name}"`, 'success');
+    },
+    [pushToast]
+  );
+
+  const deleteAlertStack = useCallback(
+    (stackId: string) => {
+      setState((prev) => ({
+        ...prev,
+        alertStacks: (prev.alertStacks || SEED_ALERT_STACKS).filter((s) => s.id !== stackId),
+      }));
+      pushToast('Stack removed', 'info');
+    },
+    [pushToast]
+  );
+
+  const toggleChecklistStep = useCallback((policyKey: string, stepId: string) => {
+    setState((prev) => {
+      const currentMap = prev.wafChecklistState || {};
+      const currentSteps = currentMap[policyKey] || [];
+      const nextSteps = currentSteps.includes(stepId)
+        ? currentSteps.filter((id) => id !== stepId)
+        : [...currentSteps, stepId];
+      return {
+        ...prev,
+        wafChecklistState: {
+          ...currentMap,
+          [policyKey]: nextSteps,
+        },
+      };
+    });
+  }, []);
 
   const performThreatIntelLookup = useCallback(
     (rawIndicator: string): ThreatIntelDossier => {
@@ -1508,6 +1583,9 @@ export const SocProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         markAllAlertsRead,
         addAlertSuppression,
         removeAlertSuppression,
+        saveAlertStack,
+        deleteAlertStack,
+        toggleChecklistStep,
         injectSimulatedEvent,
         updateEventVerdict,
         addEventNote,

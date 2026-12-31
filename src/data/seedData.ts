@@ -8,6 +8,11 @@ import {
   ThreatIntelDossier,
   ThreatIntelHistoryItem,
 } from '../types/soc';
+import {
+  SEED_ALERT_STACKS,
+  SEED_HUAWEI_WAF_ALERTS,
+  SEED_HUAWEI_WAF_EVENTS,
+} from './securonixWafSeed';
 
 const now = Date.now();
 const minsAgo = (m: number) => new Date(now - m * 60_000).toISOString();
@@ -1556,8 +1561,8 @@ export const SEED_ESCALATIONS: EscalationRecord[] = [
 ];
 
 export const INITIAL_SOC_STATE: SocState = {
-  alerts: SEED_ALERTS,
-  siemEvents: SEED_SIEM_EVENTS,
+  alerts: [...SEED_HUAWEI_WAF_ALERTS, ...SEED_ALERTS],
+  siemEvents: [...SEED_HUAWEI_WAF_EVENTS, ...SEED_SIEM_EVENTS],
   incidents: SEED_INCIDENTS,
   escalations: SEED_ESCALATIONS,
   threatIntelDossiers: SEED_THREAT_INTEL,
@@ -1572,5 +1577,7 @@ export const INITIAL_SOC_STATE: SocState = {
     },
   ],
   importHistory: [],
+  alertStacks: SEED_ALERT_STACKS,
+  wafChecklistState: {},
   settings: DEFAULT_SETTINGS,
 };
