@@ -1,14 +1,19 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
   CheckCircle2,
   Clock,
+  Download,
+  FileSpreadsheet,
+  FileText,
   Globe,
   Layers,
   Loader2,
   RefreshCw,
   Search,
+  Square,
+  Upload,
 } from 'lucide-react';
 import { useSoc } from '../../context/SocContext';
 import { Severity, ThreatIntelDossier } from '../../types/soc';
@@ -18,7 +23,19 @@ import {
   SeverityLabel,
   SimulatedNotice,
 } from '../shared/SocPrimitives';
-import { detectIocType, formatTimestamp } from '../../utils/socHelpers';
+import { detectIocType, exportToCsv, formatTimestamp } from '../../utils/socHelpers';
+import {
+  MAX_IP_BATCH_SIZE,
+  MAX_IP_IMPORT_FILE_BYTES,
+  ParsedIpImportResult,
+  SAMPLE_CSV_CONTENT,
+  SAMPLE_TXT_CONTENT,
+  extractIpsFromCsvRows,
+  isPrivateOrReservedIp,
+  isValidIp,
+  neutralizeCsvCell,
+  parseIpFileContent,
+} from '../../utils/ipFileParser';
 
 const QUICK_IOCS = [
   '185.220.101.47',
@@ -187,11 +204,26 @@ export const ThreatIntelligence: React.FC = () => {
   const [enrichError, setEnrichError] = useState<string | null>(null);
   const [noteInput, setNoteInput] = useState('');
 
-  // Bulk IP Enrichment state
-  const [showBulk, setShowBulk] = useState(false);
+  // Bulk IP Enrichment & File Import state
+  const [showBulk, setShowBulk] = useState(true);
+  const [bulkTab, setBulkTab] = useState<'file' | 'paste'>('file');
   const [bulkInput, setBulkInput] = useState('');
   const [bulkRunning, setBulkRunning] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<{
+    done: number;
+    total: number;
+    currentIp: string;
+  }>({ done: 0, total: 0, currentIp: '' });
   const [bulkResults, setBulkResults] = useState<ThreatIntelDossier[]>([]);
+  const [bulkResultFilter, setBulkResultFilter] = useState<
+    'all' | 'high' | 'low' | 'private' | 'errors'
+  >('all');
+  const [autoAnalyzeOnImport, setAutoAnalyzeOnImport] = useState(true);
+  const [isDragging, setIsDragging] = useState(false);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [parsedImport, setParsedImport] = useState<ParsedIpImportResult | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cancelBatchRef = useRef(false);
 
   const fetchStatus = useCallback(async () => {
     setLoadingStatus(true);
@@ -228,11 +260,16 @@ export const ThreatIntelligence: React.FC = () => {
   }, [state.alerts, state.siemEvents]);
 
   const runEnrichment = useCallback(
-    async (rawIoc: string, preferLive: boolean): Promise<ThreatIntelDossier | null> => {
+    async (
+      rawIoc: string,
+      preferLive: boolean,
+      options?: { silent?: boolean }
+    ): Promise<ThreatIntelDossier | null> => {
       const indicator = rawIoc.trim();
       if (!indicator) return null;
+      const silent = Boolean(options?.silent);
 
-      setEnrichError(null);
+      if (!silent) setEnrichError(null);
       const shouldCallLive = preferLive && Boolean(status?.liveEnabled);
 
       if (!shouldCallLive) {
@@ -241,7 +278,7 @@ export const ThreatIntelligence: React.FC = () => {
         return sim;
       }
 
-      setEnriching(true);
+      if (!silent) setEnriching(true);
       try {
         const res = await fetch('/api/threat-intel/enrich', {
           method: 'POST',
@@ -251,37 +288,45 @@ export const ThreatIntelligence: React.FC = () => {
         const data = (await res.json()) as LiveEnrichResponse;
 
         if (!res.ok) {
-          setEnrichError(data.error || `Enrichment request failed (HTTP ${res.status}).`);
-          pushToast('Live IOC enrichment failed', 'error');
+          if (!silent) {
+            setEnrichError(data.error || `Enrichment request failed (HTTP ${res.status}).`);
+            pushToast('Live IOC enrichment failed', 'error');
+          }
           return null;
         }
 
         if (data.mode === 'unconfigured') {
           const sim = performThreatIntelLookup(indicator);
           setActiveDossier(sim);
-          pushToast('No live API keys configured — showing simulated training dossier', 'info');
+          if (!silent) {
+            pushToast('No live API keys configured — showing simulated training dossier', 'info');
+          }
           return sim;
         }
 
         const liveDossier = buildDossierFromLiveResponse(data);
         saveThreatIntelDossier(liveDossier);
         setActiveDossier(liveDossier);
-        if (data.mode === 'live') {
-          pushToast(`Live enrichment completed for ${indicator}`, 'success');
-        } else if (data.mode === 'partial') {
-          pushToast(`Partial live enrichment completed for ${indicator}`, 'warning');
-        } else if (data.mode === 'private-ip') {
-          pushToast(`${indicator} is a private IP (skipped external APIs)`, 'info');
-        } else {
-          pushToast(`Live APIs returned errors for ${indicator}`, 'error');
+        if (!silent) {
+          if (data.mode === 'live') {
+            pushToast(`Live enrichment completed for ${indicator}`, 'success');
+          } else if (data.mode === 'partial') {
+            pushToast(`Partial live enrichment completed for ${indicator}`, 'warning');
+          } else if (data.mode === 'private-ip') {
+            pushToast(`${indicator} is a private IP (skipped external APIs)`, 'info');
+          } else {
+            pushToast(`Live APIs returned errors for ${indicator}`, 'error');
+          }
         }
         return liveDossier;
       } catch {
-        setEnrichError('Unable to reach backend /api/threat-intel/enrich endpoint.');
-        pushToast('Network error during live IOC enrichment', 'error');
+        if (!silent) {
+          setEnrichError('Unable to reach backend /api/threat-intel/enrich endpoint.');
+          pushToast('Network error during live IOC enrichment', 'error');
+        }
         return null;
       } finally {
-        setEnriching(false);
+        if (!silent) setEnriching(false);
       }
     },
     [status?.liveEnabled, performThreatIntelLookup, saveThreatIntelDossier, pushToast]
@@ -306,33 +351,217 @@ export const ThreatIntelligence: React.FC = () => {
     void runEnrichment(ioc, true);
   };
 
+  const runIpBatch = useCallback(
+    async (ips: string[], sourceLabel: string) => {
+      if (ips.length === 0) {
+        pushToast('No valid IP addresses found to analyze', 'warning');
+        return;
+      }
+
+      cancelBatchRef.current = false;
+      setBulkRunning(true);
+      setBulkResultFilter('all');
+      setBulkResults([]);
+      setBulkProgress({ done: 0, total: ips.length, currentIp: ips[0] });
+
+      const collected: ThreatIntelDossier[] = [];
+      let stoppedEarly = false;
+      try {
+        for (let i = 0; i < ips.length; i++) {
+          if (cancelBatchRef.current) {
+            stoppedEarly = true;
+            break;
+          }
+          const ip = ips[i];
+          setBulkProgress({ done: i, total: ips.length, currentIp: ip });
+          const dossier = await runEnrichment(ip, Boolean(status?.liveEnabled), {
+            silent: true,
+          });
+          if (dossier) {
+            collected.push(dossier);
+            setBulkResults([...collected]);
+          }
+          setBulkProgress({ done: i + 1, total: ips.length, currentIp: ip });
+        }
+
+        const modeText = status?.liveEnabled
+          ? 'via AbuseIPDB & VirusTotal'
+          : '(simulated training mode)';
+        pushToast(
+          stoppedEarly
+            ? `Stopped after analyzing ${collected.length}/${ips.length} IP(s)`
+            : `Analyzed ${collected.length} IP(s) from ${sourceLabel} ${modeText}`,
+          stoppedEarly ? 'warning' : 'success'
+        );
+      } finally {
+        setBulkRunning(false);
+        setBulkProgress((p) => ({ ...p, currentIp: '' }));
+      }
+    },
+    [runEnrichment, status?.liveEnabled, pushToast]
+  );
+
   const handleBulkEnrich = async () => {
     const rawList = bulkInput
       .split(/[\s,;]+/)
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
-    const uniqueIps = Array.from(new Set(rawList)).slice(0, 10);
-    if (uniqueIps.length === 0) {
-      pushToast('Paste at least one IP address to enrich', 'warning');
+    const uniqueValid = Array.from(
+      new Set(rawList.filter((item) => isValidIp(item)))
+    ).slice(0, MAX_IP_BATCH_SIZE);
+
+    if (uniqueValid.length === 0) {
+      pushToast('Paste at least one valid IPv4 or IPv6 address to enrich', 'warning');
+      return;
+    }
+    await runIpBatch(uniqueValid, 'pasted list');
+  };
+
+  const handleImportFile = async (file: File) => {
+    setFileError(null);
+    const lowerName = file.name.toLowerCase();
+    if (!lowerName.endsWith('.txt') && !lowerName.endsWith('.csv')) {
+      setFileError('Unsupported file format. Please upload a .txt or .csv file.');
+      pushToast('Only .txt and .csv files are supported', 'error');
+      return;
+    }
+    if (file.size > MAX_IP_IMPORT_FILE_BYTES) {
+      setFileError('File exceeds the 2 MB limit. Split large lists into smaller batches.');
+      pushToast('File too large (max 2 MB)', 'error');
       return;
     }
 
-    setBulkRunning(true);
-    const collected: ThreatIntelDossier[] = [];
     try {
-      for (const ip of uniqueIps) {
-        const dossier = await runEnrichment(ip, Boolean(status?.liveEnabled));
-        if (dossier) collected.push(dossier);
+      const text = await file.text();
+      const parsed = parseIpFileContent(text, file.name, MAX_IP_BATCH_SIZE);
+      setParsedImport(parsed);
+
+      if (parsed.validIps.length === 0) {
+        setFileError(
+          `No valid IPv4 or IPv6 addresses found in "${file.name}". Check formatting or choose a different CSV column.`
+        );
+        return;
       }
-      setBulkResults(collected);
-      pushToast(
-        `Enriched ${collected.length} indicator(s)${status?.liveEnabled ? ' via live API' : ' (simulated)'}`,
-        'success'
-      );
-    } finally {
-      setBulkRunning(false);
+
+      if (autoAnalyzeOnImport) {
+        await runIpBatch(parsed.validIps, file.name);
+      } else {
+        pushToast(`Parsed ${parsed.validIps.length} unique IP(s) from ${file.name}`, 'info');
+      }
+    } catch {
+      setFileError(`Could not read "${file.name}". Ensure it is a UTF-8 text or CSV file.`);
     }
   };
+
+  const handleCsvColumnChange = (nextColumn: string) => {
+    if (!parsedImport || parsedImport.format !== 'csv') return;
+    const extracted = extractIpsFromCsvRows(
+      parsedImport.rawRows,
+      parsedImport.headers,
+      nextColumn,
+      MAX_IP_BATCH_SIZE
+    );
+    setParsedImport({
+      ...parsedImport,
+      selectedColumn: nextColumn,
+      ...extracted,
+    });
+    setFileError(
+      extracted.validIps.length === 0
+        ? `No valid IP addresses found in column "${nextColumn === '__auto__' ? 'Auto-detect all' : nextColumn}".`
+        : null
+    );
+  };
+
+  const handleDownloadSample = (format: 'txt' | 'csv') => {
+    const content = format === 'csv' ? SAMPLE_CSV_CONTENT : SAMPLE_TXT_CONTENT;
+    const blob = new Blob([content], {
+      type: format === 'csv' ? 'text/csv;charset=utf-8;' : 'text/plain;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `sample-ip-list.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportBulkResults = () => {
+    exportToCsv(
+      `meridian-ip-enrichment-${new Date().toISOString().slice(0, 10)}.csv`,
+      [
+        'IP Address',
+        'Risk Level',
+        'Data Source',
+        'VT Status',
+        'VT Malicious',
+        'VT Suspicious',
+        'VT Total Engines',
+        'VT Reputation',
+        'VT AS Owner',
+        'AbuseIPDB Status',
+        'AbuseIPDB Score (%)',
+        'AbuseIPDB Reports',
+        'Country',
+        'ISP',
+        'Tor Exit Node',
+        'Analyzed At',
+      ],
+      filteredBulkResults.map((d) => [
+        neutralizeCsvCell(d.indicator),
+        neutralizeCsvCell(d.riskLevel),
+        neutralizeCsvCell(d.dataSource || (d.simulated ? 'Simulated Training' : 'Live API')),
+        neutralizeCsvCell(d.providerStatus?.virusTotal || (d.simulated ? 'simulated' : 'live')),
+        d.virusTotal.malicious,
+        d.virusTotal.suspicious,
+        d.virusTotal.totalEngines,
+        d.virusTotal.reputationScore,
+        neutralizeCsvCell(d.virusTotal.asOwner || ''),
+        neutralizeCsvCell(d.providerStatus?.abuseIpDb || (d.simulated ? 'simulated' : 'live')),
+        d.abuseIpDb ? d.abuseIpDb.abuseConfidenceScore : '',
+        d.abuseIpDb ? d.abuseIpDb.totalReports : '',
+        neutralizeCsvCell(d.abuseIpDb ? `${d.abuseIpDb.countryName} (${d.abuseIpDb.countryCode})` : d.virusTotal.country || ''),
+        neutralizeCsvCell(d.abuseIpDb?.isp || ''),
+        d.abuseIpDb && typeof d.abuseIpDb.isTor === 'boolean' ? (d.abuseIpDb.isTor ? 'Yes' : 'No') : '',
+        neutralizeCsvCell(d.lastQueried),
+      ])
+    );
+    pushToast(`Exported ${filteredBulkResults.length} IP enrichment result(s)`, 'success');
+  };
+
+  const bulkResultCounts = useMemo(() => {
+    const isErr = (d: ThreatIntelDossier) =>
+      d.providerStatus?.virusTotal === 'error' || d.providerStatus?.abuseIpDb === 'error';
+    const isPriv = (d: ThreatIntelDossier) => isPrivateOrReservedIp(d.indicator);
+    return {
+      all: bulkResults.length,
+      high: bulkResults.filter((d) => d.riskLevel === 'Critical' || d.riskLevel === 'High').length,
+      low: bulkResults.filter(
+        (d) => (d.riskLevel === 'Medium' || d.riskLevel === 'Low') && !isPriv(d)
+      ).length,
+      private: bulkResults.filter((d) => isPriv(d)).length,
+      errors: bulkResults.filter((d) => isErr(d)).length,
+    };
+  }, [bulkResults]);
+
+  const filteredBulkResults = useMemo(() => {
+    return bulkResults.filter((d) => {
+      const isPriv = isPrivateOrReservedIp(d.indicator);
+      const isErr =
+        d.providerStatus?.virusTotal === 'error' || d.providerStatus?.abuseIpDb === 'error';
+      if (bulkResultFilter === 'high') {
+        return d.riskLevel === 'Critical' || d.riskLevel === 'High';
+      }
+      if (bulkResultFilter === 'low') {
+        return (d.riskLevel === 'Medium' || d.riskLevel === 'Low') && !isPriv;
+      }
+      if (bulkResultFilter === 'private') return isPriv;
+      if (bulkResultFilter === 'errors') return isErr;
+      return true;
+    });
+  }, [bulkResults, bulkResultFilter]);
 
   const handleAddNote = (e: React.FormEvent) => {
     e.preventDefault();
@@ -417,98 +646,474 @@ export const ThreatIntelligence: React.FC = () => {
         </div>
       </div>
 
-      {/* Bulk IP Enrichment Panel */}
+      {/* Bulk IP Enrichment & File Import (.txt / .csv) */}
       {showBulk && (
-        <Panel className="p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <SectionHeader
-              title="Bulk IP Enrichment"
-              subtitle={`Enrich up to 10 IPs in one batch (${status?.liveEnabled ? 'Live API mode' : 'Simulated training mode'})`}
-            />
-            {workspaceExternalIps.length > 0 && (
+        <Panel className="p-4 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-[#F1F5F9]">
+                Bulk IP Enrichment &amp; File Import
+              </h2>
+              <p className="text-xs text-[#94A3B8] mt-0.5">
+                Import <span className="font-mono text-[#E2E8F0]">.txt</span> or{' '}
+                <span className="font-mono text-[#E2E8F0]">.csv</span> IP lists (up to{' '}
+                {MAX_IP_BATCH_SIZE} unique IPs per batch) to analyze with AbuseIPDB and VirusTotal.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-1 p-1 bg-[#0E1524] border border-[#1F2A3F] rounded-lg shrink-0">
               <button
                 type="button"
-                onClick={() => setBulkInput(workspaceExternalIps.join('\n'))}
-                className="px-2.5 py-1.5 text-[11px] font-medium rounded border border-[#2D3C59] hover:border-[#3B82F6] text-[#60A5FA] whitespace-nowrap"
+                onClick={() => setBulkTab('file')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                  bulkTab === 'file'
+                    ? 'bg-[#3B82F6] text-white'
+                    : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
               >
-                Load {workspaceExternalIps.length} Workspace External IPs
+                <Upload className="w-3.5 h-3.5" />
+                <span>Import .txt / .csv</span>
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => setBulkTab('paste')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
+                  bulkTab === 'paste'
+                    ? 'bg-[#3B82F6] text-white'
+                    : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Paste IPs</span>
+              </button>
+            </div>
           </div>
 
-          <textarea
-            rows={3}
-            value={bulkInput}
-            onChange={(e) => setBulkInput(e.target.value)}
-            placeholder="Paste IPv4/IPv6 addresses separated by newlines, spaces, or commas (max 10)..."
-            className="w-full px-3 py-2 text-xs font-mono bg-[#0B101B] border border-[#1F2A3F] rounded-md text-[#F1F5F9] placeholder-[#64748B] focus:border-[#3B82F6] focus:outline-none"
-          />
-
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              disabled={bulkRunning || !bulkInput.trim()}
-              onClick={() => void handleBulkEnrich()}
-              className="px-4 py-2 text-xs font-medium rounded-md bg-[#3B82F6] hover:bg-[#2563EB] disabled:opacity-40 text-white inline-flex items-center gap-1.5"
-            >
-              {bulkRunning ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Enriching Batch...</span>
-                </>
-              ) : (
-                <span>Enrich Batch</span>
-              )}
-            </button>
-          </div>
-
-          {bulkResults.length > 0 && (
-            <div className="overflow-x-auto border border-[#1F2A3F] rounded-md">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-[#1F2A3F] bg-[#0E1524] text-[#64748B]">
-                    <th className="py-2 px-3 font-medium">Indicator</th>
-                    <th className="py-2 px-3 font-medium whitespace-nowrap">Source</th>
-                    <th className="py-2 px-3 font-medium whitespace-nowrap">VT Ratio</th>
-                    <th className="py-2 px-3 font-medium whitespace-nowrap">Abuse Score</th>
-                    <th className="py-2 px-3 font-medium">Country / ISP</th>
-                    <th className="py-2 px-3 font-medium whitespace-nowrap">Risk</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#1F2A3F]">
-                  {bulkResults.map((d) => (
-                    <tr
-                      key={d.indicator}
-                      onClick={() => {
-                        setQueryInput(d.indicator);
-                        setActiveDossier(d);
-                      }}
-                      className="hover:bg-[#172033] cursor-pointer"
+          {bulkTab === 'file' ? (
+            <div className="space-y-3">
+              {/* Dropzone */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragging(true);
+                }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDragging(false);
+                  const dropped = e.dataTransfer.files?.[0];
+                  if (dropped) void handleImportFile(dropped);
+                }}
+                className={`rounded-lg border border-dashed p-5 text-center transition-colors ${
+                  isDragging
+                    ? 'border-[#3B82F6] bg-[#172540]/60'
+                    : 'border-[#2D3C59] bg-[#0B101B] hover:border-[#3B82F6]/70'
+                }`}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".txt,.csv,text/plain,text/csv"
+                  className="sr-only"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void handleImportFile(file);
+                    e.target.value = '';
+                  }}
+                />
+                <div className="flex flex-col items-center gap-2">
+                  <div className="flex items-center gap-2 text-[#60A5FA]">
+                    <FileText className="w-5 h-5" />
+                    <FileSpreadsheet className="w-5 h-5" />
+                  </div>
+                  <p className="text-xs font-medium text-[#E2E8F0]">
+                    Drop a <span className="font-mono">.txt</span> or{' '}
+                    <span className="font-mono">.csv</span> file here, or choose a file to import
+                  </p>
+                  <p className="text-[11px] text-[#94A3B8]">
+                    Supports one IP per line, comma/space-delimited lists, comments (#), and CSV headers (max 2 MB)
+                  </p>
+                  <div className="flex items-center gap-2 mt-1 flex-wrap justify-center">
+                    <button
+                      type="button"
+                      disabled={bulkRunning}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="px-4 py-1.5 text-xs font-medium rounded-md bg-[#3B82F6] hover:bg-[#2563EB] disabled:opacity-40 text-white whitespace-nowrap inline-flex items-center gap-1.5"
                     >
-                      <td className="py-2 px-3 font-mono text-[#60A5FA]">{d.indicator}</td>
-                      <td className="py-2 px-3 text-[11px] text-[#94A3B8] whitespace-nowrap">
-                        {d.dataSource || (d.simulated ? 'Simulated' : 'Live API')}
-                      </td>
-                      <td className="py-2 px-3 font-mono tabular-nums text-[#E2E8F0]">
-                        {d.virusTotal.totalEngines > 0
-                          ? `${d.virusTotal.malicious}/${d.virusTotal.totalEngines}`
-                          : '—'}
-                      </td>
-                      <td className="py-2 px-3 font-mono tabular-nums text-[#E2E8F0]">
-                        {d.abuseIpDb ? `${d.abuseIpDb.abuseConfidenceScore}%` : '—'}
-                      </td>
-                      <td className="py-2 px-3 text-[11px] text-[#CBD5E1] truncate max-w-[200px]">
-                        {d.abuseIpDb
-                          ? `${d.abuseIpDb.countryCode} · ${d.abuseIpDb.isp}`
-                          : d.virusTotal.asOwner || '—'}
-                      </td>
-                      <td className="py-2 px-3 whitespace-nowrap">
-                        <SeverityLabel severity={d.riskLevel} />
-                      </td>
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Select File</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadSample('txt')}
+                      className="px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-[#1F2A3F] hover:border-[#3B82F6] text-[#CBD5E1] whitespace-nowrap"
+                    >
+                      Sample .txt
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadSample('csv')}
+                      className="px-2.5 py-1.5 text-[11px] font-medium rounded-md border border-[#1F2A3F] hover:border-[#3B82F6] text-[#CBD5E1] whitespace-nowrap"
+                    >
+                      Sample .csv
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <label className="inline-flex items-center gap-2 text-[#CBD5E1] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoAnalyzeOnImport}
+                    onChange={(e) => setAutoAnalyzeOnImport(e.target.checked)}
+                    className="rounded border-[#2D3C59] bg-[#0B101B] accent-[#3B82F6]"
+                  />
+                  <span>Auto-analyze imported IPs with AbuseIPDB &amp; VirusTotal</span>
+                </label>
+
+                {parsedImport && parsedImport.format === 'csv' && parsedImport.headers.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-[#94A3B8]">CSV IP Column:</span>
+                    <select
+                      value={parsedImport.selectedColumn}
+                      onChange={(e) => handleCsvColumnChange(e.target.value)}
+                      className="px-2.5 py-1 text-xs bg-[#0B101B] border border-[#1F2A3F] rounded-md text-[#E2E8F0] focus:border-[#3B82F6] focus:outline-none"
+                    >
+                      <option value="__auto__">Auto-detect all IP columns</option>
+                      {parsedImport.headers.map((col) => (
+                        <option key={col} value={col}>
+                          {col}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {fileError && (
+                <div className="p-3 rounded-md bg-[#2A1418] border border-[#EF4444]/60 text-xs text-[#FCA5A5] flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#F87171]" />
+                  <p>{fileError}</p>
+                </div>
+              )}
+
+              {/* Parsed file summary */}
+              {parsedImport && (
+                <div className="p-3.5 rounded-md bg-[#0E1524] border border-[#1F2A3F] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="space-y-1 text-xs min-w-0">
+                    <p className="font-medium text-[#F1F5F9] truncate">
+                      {parsedImport.fileName}{' '}
+                      <span className="font-mono text-[11px] text-[#94A3B8]">
+                        ({parsedImport.format.toUpperCase()})
+                      </span>
+                    </p>
+                    <p className="text-[11px] text-[#94A3B8] tabular-nums flex items-center gap-2 flex-wrap">
+                      <span className="text-[#4ADE80]">
+                        {parsedImport.validIps.length} unique valid IP{parsedImport.validIps.length === 1 ? '' : 's'}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{parsedImport.publicIps.length} external</span>
+                      {parsedImport.privateIps.length > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[#FACC15]">
+                            {parsedImport.privateIps.length} private (skipped externally)
+                          </span>
+                        </>
+                      )}
+                      {parsedImport.duplicateCount > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{parsedImport.duplicateCount} duplicate removed</span>
+                        </>
+                      )}
+                      {parsedImport.invalidEntries.length > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[#FB923C]">
+                            {parsedImport.invalidEntries.length} invalid ignored
+                          </span>
+                        </>
+                      )}
+                      {parsedImport.truncatedCount > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-[#FB923C]">
+                            {parsedImport.truncatedCount} beyond {MAX_IP_BATCH_SIZE}-IP cap
+                          </span>
+                        </>
+                      )}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setParsedImport(null);
+                        setFileError(null);
+                      }}
+                      disabled={bulkRunning}
+                      className="px-2.5 py-1.5 text-xs text-[#94A3B8] hover:text-white disabled:opacity-40 whitespace-nowrap"
+                    >
+                      Clear
+                    </button>
+                    <button
+                      type="button"
+                      disabled={bulkRunning || parsedImport.validIps.length === 0}
+                      onClick={() => void runIpBatch(parsedImport.validIps, parsedImport.fileName)}
+                      className="px-3.5 py-1.5 text-xs font-medium rounded-md bg-[#3B82F6] hover:bg-[#2563EB] disabled:opacity-40 text-white inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      {bulkRunning ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Analyzing...</span>
+                        </>
+                      ) : (
+                        <span>
+                          Analyze {parsedImport.validIps.length} IP{parsedImport.validIps.length === 1 ? '' : 's'}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-[#94A3B8]">
+                  Paste IPv4/IPv6 addresses separated by newlines, spaces, or commas (max {MAX_IP_BATCH_SIZE}).
+                </p>
+                {workspaceExternalIps.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setBulkInput(workspaceExternalIps.join('\n'))}
+                    className="px-2.5 py-1.5 text-[11px] font-medium rounded border border-[#2D3C59] hover:border-[#3B82F6] text-[#60A5FA] whitespace-nowrap"
+                  >
+                    Load {workspaceExternalIps.length} Workspace External IPs
+                  </button>
+                )}
+              </div>
+
+              <textarea
+                rows={3}
+                value={bulkInput}
+                onChange={(e) => setBulkInput(e.target.value)}
+                placeholder="185.220.101.47&#10;45.155.205.93&#10;198.51.100.77"
+                className="w-full px-3 py-2 text-xs font-mono bg-[#0B101B] border border-[#1F2A3F] rounded-md text-[#F1F5F9] placeholder-[#64748B] focus:border-[#3B82F6] focus:outline-none"
+              />
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={bulkRunning || !bulkInput.trim()}
+                  onClick={() => void handleBulkEnrich()}
+                  className="px-4 py-2 text-xs font-medium rounded-md bg-[#3B82F6] hover:bg-[#2563EB] disabled:opacity-40 text-white inline-flex items-center gap-1.5"
+                >
+                  {bulkRunning ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Analyzing Batch...</span>
+                    </>
+                  ) : (
+                    <span>Analyze Batch</span>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Live Batch Progress Bar */}
+          {bulkRunning && (
+            <div className="p-3 rounded-md bg-[#0E1524] border border-[#1F2A3F] space-y-2">
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <span className="text-[#E2E8F0] tabular-nums inline-flex items-center gap-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#60A5FA]" />
+                  <span>
+                    Analyzing {bulkProgress.done} / {bulkProgress.total}
+                    {bulkProgress.currentIp ? (
+                      <>
+                        {' '}
+                        · <span className="font-mono text-[#93C5FD]">{bulkProgress.currentIp}</span>
+                      </>
+                    ) : null}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    cancelBatchRef.current = true;
+                  }}
+                  className="px-2.5 py-1 text-[11px] font-medium rounded border border-[#2D3C59] hover:border-[#EF4444] text-[#FCA5A5] inline-flex items-center gap-1 whitespace-nowrap"
+                >
+                  <Square className="w-3 h-3" />
+                  <span>Stop</span>
+                </button>
+              </div>
+              <div className="w-full h-1.5 bg-[#0B101B] rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-[#3B82F6] rounded-full transition-all"
+                  style={{
+                    width: `${
+                      bulkProgress.total > 0
+                        ? Math.round((bulkProgress.done / bulkProgress.total) * 100)
+                        : 0
+                    }%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Batch Results Table */}
+          {bulkResults.length > 0 && (
+            <div className="space-y-2.5 pt-2 border-t border-[#1F2A3F]">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-1 flex-wrap">
+                  {(
+                    [
+                      { id: 'all', label: 'All', count: bulkResultCounts.all },
+                      { id: 'high', label: 'Critical & High', count: bulkResultCounts.high },
+                      { id: 'low', label: 'Medium & Low', count: bulkResultCounts.low },
+                      { id: 'private', label: 'Private', count: bulkResultCounts.private },
+                      { id: 'errors', label: 'Errors', count: bulkResultCounts.errors },
+                    ] as const
+                  ).map((f) => {
+                    const active = bulkResultFilter === f.id;
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setBulkResultFilter(f.id)}
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
+                          active
+                            ? 'bg-[#172540] text-[#F8FAFC]'
+                            : 'text-[#94A3B8] hover:text-[#E2E8F0] hover:bg-[#141D2E]'
+                        }`}
+                      >
+                        {f.label}{' '}
+                        <span className="font-mono tabular-nums ml-1 text-[#64748B]">
+                          {f.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleExportBulkResults}
+                  className="px-3 py-1.5 text-[11px] font-medium rounded-md bg-[#0E1524] border border-[#1F2A3F] hover:border-[#3B82F6] text-[#E2E8F0] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>Export Results CSV</span>
+                </button>
+              </div>
+
+              <div className="overflow-x-auto border border-[#1F2A3F] rounded-md">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[#1F2A3F] bg-[#0E1524] text-[#64748B]">
+                      <th className="py-2 px-3 font-medium">IP Indicator</th>
+                      <th className="py-2 px-3 font-medium whitespace-nowrap">Data Source</th>
+                      <th className="py-2 px-3 font-medium whitespace-nowrap">VirusTotal</th>
+                      <th className="py-2 px-3 font-medium whitespace-nowrap">AbuseIPDB</th>
+                      <th className="py-2 px-3 font-medium">Country / ISP</th>
+                      <th className="py-2 px-3 font-medium whitespace-nowrap">Risk</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-[#1F2A3F]">
+                    {filteredBulkResults.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-6 text-center text-[#94A3B8]">
+                          No results match this filter.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredBulkResults.map((d) => {
+                        const vtErr = d.providerStatus?.virusTotal === 'error';
+                        const abuseErr = d.providerStatus?.abuseIpDb === 'error';
+                        const isSelected = activeDossier?.indicator === d.indicator;
+                        return (
+                          <tr
+                            key={d.indicator}
+                            onClick={() => {
+                              setQueryInput(d.indicator);
+                              setActiveDossier(d);
+                            }}
+                            className={`cursor-pointer transition-colors ${
+                              isSelected ? 'bg-[#172540]/70' : 'hover:bg-[#172033]'
+                            }`}
+                          >
+                            <td className="py-2 px-3 font-mono text-[#60A5FA] whitespace-nowrap">
+                              {d.indicator}
+                            </td>
+                            <td className="py-2 px-3 text-[11px] whitespace-nowrap">
+                              <span className={d.simulated ? 'text-[#FACC15]' : 'text-[#4ADE80]'}>
+                                {d.dataSource || (d.simulated ? 'Simulated' : 'Live API')}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 font-mono tabular-nums whitespace-nowrap">
+                              {vtErr ? (
+                                <span className="text-[#F87171]">Error</span>
+                              ) : d.virusTotal.totalEngines > 0 ? (
+                                <span
+                                  className={
+                                    d.virusTotal.malicious > 0
+                                      ? 'text-[#F87171]'
+                                      : 'text-[#E2E8F0]'
+                                  }
+                                >
+                                  {d.virusTotal.malicious}/{d.virusTotal.totalEngines}
+                                  {d.virusTotal.suspicious > 0
+                                    ? ` (+${d.virusTotal.suspicious})`
+                                    : ''}
+                                </span>
+                              ) : (
+                                <span className="text-[#64748B]">—</span>
+                              )}
+                            </td>
+                            <td className="py-2 px-3 font-mono tabular-nums whitespace-nowrap">
+                              {abuseErr ? (
+                                <span className="text-[#F87171]">Error</span>
+                              ) : d.abuseIpDb ? (
+                                <span
+                                  className={
+                                    d.abuseIpDb.abuseConfidenceScore >= 75
+                                      ? 'text-[#F87171]'
+                                      : d.abuseIpDb.abuseConfidenceScore >= 40
+                                        ? 'text-[#FB923C]'
+                                        : 'text-[#E2E8F0]'
+                                  }
+                                >
+                                  {d.abuseIpDb.abuseConfidenceScore}% ({d.abuseIpDb.totalReports})
+                                </span>
+                              ) : (
+                                <span className="text-[#64748B]">—</span>
+                              )}
+                            </td>
+                            <td className="py-2 px-3 text-[11px] text-[#CBD5E1] truncate max-w-[220px]">
+                              {d.abuseIpDb
+                                ? `${d.abuseIpDb.countryCode} · ${d.abuseIpDb.isp}${
+                                    d.abuseIpDb.isTor ? ' · Tor' : ''
+                                  }`
+                                : d.virusTotal.asOwner || '—'}
+                            </td>
+                            <td className="py-2 px-3 whitespace-nowrap">
+                              <SeverityLabel severity={d.riskLevel} />
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <p className="text-[11px] text-[#64748B]">
+                Click any row to inspect its full VirusTotal and AbuseIPDB dossier below.
+              </p>
             </div>
           )}
         </Panel>
