@@ -29,6 +29,7 @@ import {
   exportToCsv,
   formatTimestamp,
 } from '../../utils/socHelpers';
+import { extractUrlFromText } from '../../utils/urlPathAnalyzer';
 
 export const AlertInvestigation: React.FC = () => {
   const {
@@ -42,6 +43,7 @@ export const AlertInvestigation: React.FC = () => {
     createIncidentFromAlert,
     openEscalationForIncident,
     lookupIocAndNavigate,
+    analyzeUrlAndNavigate,
     askAiWithContext,
     pushToast,
   } = useSoc();
@@ -396,6 +398,38 @@ export const AlertInvestigation: React.FC = () => {
                     </dd>
                   </div>
                 )}
+                {(() => {
+                  const candidateUrl =
+                    alert.url ||
+                    extractUrlFromText(alert.commandLine) ||
+                    extractUrlFromText(alert.description);
+                  if (!candidateUrl) return null;
+                  return (
+                    <div className="pt-2 border-t border-[#1F2A3F] space-y-1">
+                      <dt className="text-[#94A3B8]">Observed Request URL / Path</dt>
+                      <dd className="space-y-1.5">
+                        <p className="font-mono text-[11px] text-[#E2E8F0] break-all">
+                          {candidateUrl}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            analyzeUrlAndNavigate({
+                              url: candidateUrl,
+                              method: 'GET',
+                              statusCode: 'Unknown',
+                              sourceLabel: `${alert.id} · ${alert.title}`,
+                            })
+                          }
+                          className="px-2.5 py-1 text-[11px] font-medium rounded bg-[#172540] border border-[#3B82F6]/50 hover:bg-[#1E3154] text-[#F8FAFC] inline-flex items-center gap-1"
+                        >
+                          <SearchCode className="w-3 h-3 text-[#60A5FA]" />
+                          <span>Analyze URL Path</span>
+                        </button>
+                      </dd>
+                    </div>
+                  );
+                })()}
               </dl>
             </Panel>
 

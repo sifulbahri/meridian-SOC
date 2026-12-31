@@ -31,6 +31,11 @@ export const SettingsView: React.FC = () => {
     tenantHost: string | null;
     queuedCount: number;
   } | null>(null);
+  const [threatIntelStatus, setThreatIntelStatus] = useState<{
+    virusTotalConfigured: boolean;
+    abuseIpDbConfigured: boolean;
+    liveEnabled: boolean;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -43,6 +48,20 @@ export const SettingsView: React.FC = () => {
             configured: Boolean(data.configured),
             tenantHost: typeof data.tenantHost === 'string' ? data.tenantHost : null,
             queuedCount: Number(data.queuedCount) || 0,
+          });
+        }
+      })
+      .catch(() => {
+        // Ignore offline status check inside Settings
+      });
+    fetch('/api/threat-intel/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (active && data) {
+          setThreatIntelStatus({
+            virusTotalConfigured: Boolean(data.virusTotalConfigured),
+            abuseIpDbConfigured: Boolean(data.abuseIpDbConfigured),
+            liveEnabled: Boolean(data.liveEnabled),
           });
         }
       })
@@ -217,7 +236,14 @@ export const SettingsView: React.FC = () => {
           <div className="py-2.5 flex items-center justify-between gap-4">
             <dt className="text-[#94A3B8]">VirusTotal & AbuseIPDB</dt>
             <dd>
-              <SimulatedNotice compact text="SIMULATED DATA (Offline Training Mode)" />
+              {threatIntelStatus?.liveEnabled ? (
+                <span className="font-medium text-[#4ADE80]">
+                  {threatIntelStatus.virusTotalConfigured ? 'VirusTotal Live' : 'VirusTotal Not Set'} ·{' '}
+                  {threatIntelStatus.abuseIpDbConfigured ? 'AbuseIPDB Live' : 'AbuseIPDB Not Set'}
+                </span>
+              ) : (
+                <SimulatedNotice compact text="SIMULATED (Add VT / AbuseIPDB keys in Secrets)" />
+              )}
             </dd>
           </div>
           <div className="py-2.5 flex items-center justify-between gap-4">

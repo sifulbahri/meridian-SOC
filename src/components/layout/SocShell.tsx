@@ -4,10 +4,12 @@ import {
   AlertTriangle,
   ArrowUpRight,
   BarChart3,
+  Bell,
   Bot,
   FileText,
   Globe,
   LayoutDashboard,
+  Link2,
   Menu,
   SearchCode,
   Settings,
@@ -16,6 +18,12 @@ import {
 } from 'lucide-react';
 import { useSoc } from '../../context/SocContext';
 import { NavSection } from '../../types/soc';
+import { AlertCenterDrawer } from '../shared/AlertCenterDrawer';
+import {
+  findMatchingSuppression,
+  isAlertOpen,
+  isAlertUnacknowledged,
+} from '../../utils/alertCenterHelpers';
 
 interface NavItem {
   id: NavSection;
@@ -27,9 +35,11 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { id: 'overview', label: 'Overview Dashboard', icon: LayoutDashboard, group: 'Operations' },
   { id: 'monitoring', label: 'Security Monitoring', icon: Activity, group: 'Operations' },
+  { id: 'alert-center', label: 'Alert Center', icon: Bell, group: 'Triage' },
   { id: 'alerts', label: 'Alert Management', icon: AlertTriangle, group: 'Triage' },
   { id: 'investigation', label: 'Alert Investigation', icon: SearchCode, group: 'Triage' },
   { id: 'threat-intel', label: 'Threat Intelligence', icon: Globe, group: 'Triage' },
+  { id: 'url-analysis', label: 'URL Path Analysis', icon: Link2, group: 'Triage' },
   { id: 'incidents', label: 'Incident Management', icon: FileText, group: 'Response' },
   { id: 'escalations', label: 'Escalation to SOC L2', icon: ArrowUpRight, group: 'Response' },
   { id: 'reports', label: 'Reports & Analytics', icon: BarChart3, group: 'Governance' },
@@ -40,9 +50,11 @@ const NAV_ITEMS: NavItem[] = [
 const NAV_TITLES: Record<NavSection, string> = {
   overview: 'Overview Dashboard',
   monitoring: 'Security Monitoring',
+  'alert-center': 'Alert Center',
   alerts: 'Alert Management',
   investigation: 'Alert Investigation',
   'threat-intel': 'Threat Intelligence',
+  'url-analysis': 'URL Path Attack Analysis',
   incidents: 'Incident Management',
   escalations: 'Escalation to SOC L2',
   reports: 'Reports & Analytics',
@@ -53,6 +65,20 @@ const NAV_TITLES: Record<NavSection, string> = {
 export const SocShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { state, activeNav, setActiveNav, toasts, dismissToast, updateSettings } = useSoc();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
+  const suppressions = state.alertSuppressions || [];
+  const readSet = new Set(state.alertCenterReadIds || []);
+  const unackAlertCenterCount = state.alerts.filter(
+    (a) => isAlertUnacknowledged(a) && !findMatchingSuppression(a, suppressions)
+  ).length;
+  const unreadAlertCenterCount = state.alerts.filter(
+    (a) =>
+      isAlertOpen(a) &&
+      !a.acknowledgedAt &&
+      !readSet.has(a.id) &&
+      !findMatchingSuppression(a, suppressions)
+  ).length;
 
   const openAlertsCount = state.alerts.filter(
     (a) => a.status === 'New' || a.status === 'Investigating'
@@ -105,13 +131,15 @@ export const SocShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   const Icon = item.icon;
                   const active = activeNav === item.id;
                   const count =
-                    item.id === 'alerts'
-                      ? openAlertsCount
-                      : item.id === 'incidents'
-                        ? openIncidentsCount
-                        : item.id === 'escalations'
-                          ? activeEscalationsCount
-                          : null;
+                    item.id === 'alert-center'
+                      ? unackAlertCenterCount
+                      : item.id === 'alerts'
+                        ? openAlertsCount
+                        : item.id === 'incidents'
+                          ? openIncidentsCount
+                          : item.id === 'escalations'
+                            ? activeEscalationsCount
+                            : null;
 
                   return (
                     <li key={item.id}>
@@ -212,6 +240,24 @@ export const SocShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </span>
             <button
               type="button"
+              onClick={() => setDrawerOpen(true)}
+              aria-label={`Open Alert Center (${unreadAlertCenterCount} unread)`}
+              className={`px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+                unreadAlertCenterCount > 0
+                  ? 'bg-[#172540] border-[#2D3C59] text-[#F1F5F9] hover:border-[#3B82F6]'
+                  : 'bg-[#111827] border-[#1F2A3F] text-[#CBD5E1] hover:border-[#2D3C59]'
+              }`}
+            >
+              <Bell className="w-3.5 h-3.5 text-[#60A5FA]" />
+              <span className="hidden sm:inline">Alerts</span>
+              {unreadAlertCenterCount > 0 && (
+                <span className="font-mono text-[11px] tabular-nums text-[#F87171]">
+                  {unreadAlertCenterCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => updateSettings({ streamEnabled: !state.settings.streamEnabled })}
               className={`px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 flex items-center gap-2 ${
                 state.settings.streamEnabled
@@ -278,6 +324,7 @@ export const SocShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           ))}
         </div>
       )}
+      <AlertCenterDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
     </div>
   );
 };

@@ -66,9 +66,11 @@ export type IocType = 'IP' | 'Domain' | 'MD5' | 'SHA1' | 'SHA256' | 'URL';
 export type NavSection =
   | 'overview'
   | 'monitoring'
+  | 'alert-center'
   | 'alerts'
   | 'investigation'
   | 'threat-intel'
+  | 'url-analysis'
   | 'incidents'
   | 'escalations'
   | 'reports'
@@ -123,11 +125,24 @@ export interface SecurityAlert {
   recommendedSteps: string[];
   notes: AnalystNote[];
   linkedIncidentId?: string;
+  acknowledgedAt?: string;
+  acknowledgedBy?: string;
+  assignedTo?: string;
   integratedService?: IntegratedService;
   imported?: boolean;
   importBatchId?: string;
   externalId?: string;
   simulated: boolean;
+}
+
+export interface AlertSuppressionRule {
+  id: string;
+  matchField: 'detectionRule' | 'sourceIp' | 'hostname' | 'category';
+  matchValue: string;
+  reason: string;
+  createdAt: string;
+  createdBy: string;
+  expiresAt: string | null;
 }
 
 export interface SiemEvent {
@@ -179,7 +194,14 @@ export interface ThreatIntelDossier {
   riskLevel: Severity | 'Informational';
   riskSummary: string;
   lastQueried: string;
-  simulated: true;
+  simulated: boolean;
+  dataSource?: 'Live API' | 'Partial Live API' | 'Simulated Training';
+  providerStatus?: {
+    virusTotal: 'live' | 'error' | 'not_configured' | 'skipped' | 'simulated';
+    abuseIpDb: 'live' | 'error' | 'not_configured' | 'skipped' | 'simulated';
+    virusTotalError?: string;
+    abuseIpDbError?: string;
+  };
   virusTotal: {
     reputationScore: number;
     malicious: number;
@@ -191,6 +213,8 @@ export interface ThreatIntelDossier {
     firstSeen: string;
     lastAnalysis: string;
     vendors: VirusTotalVendor[];
+    asOwner?: string;
+    country?: string;
   };
   abuseIpDb?: {
     abuseConfidenceScore: number;
@@ -202,6 +226,7 @@ export interface ThreatIntelDossier {
     domain: string;
     usageType: string;
     isWhitelisted: boolean;
+    isTor?: boolean;
     lastReportedAt: string;
   };
   relatedIndicators: string[];
@@ -215,6 +240,20 @@ export interface ThreatIntelHistoryItem {
   type: IocType;
   riskLevel: Severity | 'Informational';
   timestamp: string;
+}
+
+export interface UrlAnalysisRecord {
+  id: string;
+  url: string;
+  method: string;
+  statusCode: string;
+  riskScore: number;
+  severity: Severity | 'Informational';
+  classification: string;
+  topCategories: string[];
+  findingsCount: number;
+  timestamp: string;
+  sourceLabel?: string;
 }
 
 export interface IncidentEvidence {
@@ -315,5 +354,8 @@ export interface SocState {
   threatIntelHistory: ThreatIntelHistoryItem[];
   assistantMessages: AssistantMessage[];
   importHistory: ImportBatchRecord[];
+  urlAnalysisHistory?: UrlAnalysisRecord[];
+  alertCenterReadIds?: string[];
+  alertSuppressions?: AlertSuppressionRule[];
   settings: SocSettings;
 }

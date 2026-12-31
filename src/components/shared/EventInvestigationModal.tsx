@@ -21,6 +21,7 @@ import {
   formatTimestamp,
   parseRawLogFields,
 } from '../../utils/socHelpers';
+import { extractUrlFromText } from '../../utils/urlPathAnalyzer';
 
 const VERDICT_OPTIONS: Array<{
   value: EventVerdict;
@@ -73,6 +74,7 @@ export const EventInvestigationModal: React.FC<EventInvestigationModalProps> = (
     promoteEventToAlert,
     openAlertInvestigation,
     lookupIocAndNavigate,
+    analyzeUrlAndNavigate,
     askAiWithContext,
     pushToast,
   } = useSoc();
@@ -378,6 +380,29 @@ export const EventInvestigationModal: React.FC<EventInvestigationModalProps> = (
                   ))}
                 </div>
               )}
+              {(() => {
+                const candidateUrl =
+                  extractUrlFromText(evt.rawLog) || extractUrlFromText(evt.summary);
+                if (!candidateUrl) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      analyzeUrlAndNavigate({
+                        url: candidateUrl,
+                        method: 'GET',
+                        statusCode: 'Unknown',
+                        sourceLabel: `${evt.id} · ${evt.summary}`,
+                      });
+                    }}
+                    className="mt-2 px-2.5 py-1.5 text-[11px] font-medium rounded bg-[#172540] border border-[#3B82F6]/50 hover:bg-[#1E3154] text-[#F8FAFC] inline-flex items-center gap-1.5"
+                  >
+                    <Globe className="w-3 h-3 text-[#60A5FA]" />
+                    <span>Analyze URL Path</span>
+                  </button>
+                );
+              })()}
             </div>
           </div>
 

@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
   AlertStatus,
+  AlertSuppressionRule,
   AssistantMessage,
   EscalationCategory,
   EscalationRecord,
@@ -17,6 +18,7 @@ import {
   SocSettings,
   SocState,
   ThreatIntelDossier,
+  UrlAnalysisRecord,
 } from '../types/soc';
 import { INITIAL_SOC_STATE } from '../data/seedData';
 import {
@@ -56,6 +58,10 @@ interface SocContextValue {
   setPendingEscalationIncidentId: (id: string | null) => void;
   pendingAssistantContext: { label: string; text: string } | null;
   setPendingAssistantContext: (ctx: { label: string; text: string } | null) => void;
+  pendingUrlAnalysis: { url: string; method?: string; statusCode?: string; sourceLabel?: string } | null;
+  setPendingUrlAnalysis: (
+    ctx: { url: string; method?: string; statusCode?: string; sourceLabel?: string } | null
+  ) => void;
   toasts: ToastItem[];
   pushToast: (title: string, type?: ToastItem['type']) => void;
   dismissToast: (id: string) => void;
@@ -64,12 +70,29 @@ interface SocContextValue {
   openAlertInvestigation: (alertId: string) => void;
   openAlertsWithFilter: (filterValue: string) => void;
   lookupIocAndNavigate: (indicator: string) => void;
+  analyzeUrlAndNavigate: (params: {
+    url: string;
+    method?: string;
+    statusCode?: string;
+    sourceLabel?: string;
+  }) => void;
   openEscalationForIncident: (incidentId: string) => void;
   askAiWithContext: (label: string, text: string) => void;
 
-  // Alert mutations
+  // URL analysis history
+  saveUrlAnalysisRecord: (record: Omit<UrlAnalysisRecord, 'id' | 'timestamp'>) => void;
+  clearUrlAnalysisHistory: () => void;
+
+  // Alert mutations & Alert Center
   updateAlertStatus: (alertId: string, status: AlertStatus, reason?: string) => void;
   addAlertNote: (alertId: string, content: string) => void;
+  acknowledgeAlerts: (alertIds: string[]) => void;
+  bulkUpdateAlertStatus: (alertIds: string[], status: AlertStatus, reason?: string) => void;
+  assignAlerts: (alertIds: string[], analystName: string) => void;
+  markAlertsRead: (alertIds: string[]) => void;
+  markAllAlertsRead: () => void;
+  addAlertSuppression: (rule: Omit<AlertSuppressionRule, 'id' | 'createdAt' | 'createdBy'>) => void;
+  removeAlertSuppression: (ruleId: string) => void;
 
   // SIEM events
   injectSimulatedEvent: () => void;
@@ -81,6 +104,7 @@ interface SocContextValue {
 
   // Threat intel
   performThreatIntelLookup: (indicator: string) => ThreatIntelDossier;
+  saveThreatIntelDossier: (dossier: ThreatIntelDossier) => void;
   addThreatIntelNote: (indicator: string, content: string) => void;
 
   // Incidents
@@ -144,6 +168,9 @@ function loadInitialState(): SocState {
       ...INITIAL_SOC_STATE,
       ...parsed,
       importHistory: Array.isArray(parsed.importHistory) ? parsed.importHistory : [],
+      urlAnalysisHistory: Array.isArray(parsed.urlAnalysisHistory) ? parsed.urlAnalysisHistory : [],
+      alertCenterReadIds: Array.isArray(parsed.alertCenterReadIds) ? parsed.alertCenterReadIds : [],
+      alertSuppressions: Array.isArray(parsed.alertSuppressions) ? parsed.alertSuppressions : [],
       settings: {
         ...INITIAL_SOC_STATE.settings,
         ...(parsed.settings || {}),
@@ -176,6 +203,12 @@ export const SocProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [pendingAssistantContext, setPendingAssistantContext] = useState<{
     label: string;
     text: string;
+  } | null>(null);
+  const [pendingUrlAnalysis, setPendingUrlAnalysis] = useState<{
+    url: string;
+    method?: string;
+    statusCode?: string;
+    sourceLabel?: string;
   } | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -530,6 +563,187 @@ export const SocProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [pushToast]
   );
 
+  const acknowledgeAlerts = useCallback(
+    (alertIds: string[]) => {
+      if (alertIds.length === 0) return;
+      const idSet = new Set(alertIds);
+      setState((prev) => {
+        const nowIso = new Date().toISOString();
+        const actor = prev.settings.analystName;
+        const readSet = new Set(prev.alertCenterReadIds || []);
+        for (const id of alertIds) readSet.add(id);
+        return {
+          ...prev,
+          alertCenterReadIds: Array.from(readSet).slice(-300),
+          alerts: prev.alerts.map((a) => {
+            if (!idSet.has(a.id) || a.acknowledgedAt) return a;
+            return {
+              ...a,
+              acknowledgedAt: nowIso,
+              acknowledgedBy: actor,
+              assignedTo: a.assignedTo || actor,
+              activityTimeline: [
+                ...a.activityTimeline,
+                {
+                  id: `tl-ack-${Date.now()}-${a.id}`,
+                  timestamp: nowIso,
+                  actor,
+                  action: 'Alert Acknowledged',
+                  detail: `Acknowledged in Alert Center by ${actor}.`,
+                },
+              ],
+            };
+          }),
+        };
+      });
+      pushToast(
+        alertIds.length === 1
+          ? `Acknowledged ${alertIds[0]}`
+          : `Acknowledged ${alertIds.length} alerts`,
+        'success'
+      );
+    },
+    [pushToast]
+  );
+
+  const bulkUpdateAlertStatus = useCallback(
+    (alertIds: string[], status: AlertStatus, reason?: string) => {
+      if (alertIds.length === 0) return;
+      const idSet = new Set(alertIds);
+      setState((prev) => {
+        const nowIso = new Date().toISOString();
+        const actor = prev.settings.analystName;
+        const readSet = new Set(prev.alertCenterReadIds || []);
+        for (const id of alertIds) readSet.add(id);
+        return {
+          ...prev,
+          alertCenterReadIds: Array.from(readSet).slice(-300),
+          alerts: prev.alerts.map((a) => {
+            if (!idSet.has(a.id)) return a;
+            const detail = reason
+              ? `Bulk status set to ${status}. Reason: ${reason}`
+              : `Bulk updated from ${a.status} to ${status} in Alert Center.`;
+            return {
+              ...a,
+              status,
+              acknowledgedAt: a.acknowledgedAt || nowIso,
+              acknowledgedBy: a.acknowledgedBy || actor,
+              classificationReason: reason ? reason : a.classificationReason,
+              activityTimeline: [
+                ...a.activityTimeline,
+                {
+                  id: `tl-blk-${Date.now()}-${a.id}`,
+                  timestamp: nowIso,
+                  actor,
+                  action: `Marked as ${status}`,
+                  detail,
+                },
+              ],
+            };
+          }),
+        };
+      });
+      pushToast(
+        `Updated ${alertIds.length} alert${alertIds.length === 1 ? '' : 's'} to ${status}`,
+        status === 'True Positive' ? 'warning' : 'success'
+      );
+    },
+    [pushToast]
+  );
+
+  const assignAlerts = useCallback(
+    (alertIds: string[], analystName: string) => {
+      const target = analystName.trim();
+      if (alertIds.length === 0 || !target) return;
+      const idSet = new Set(alertIds);
+      setState((prev) => {
+        const nowIso = new Date().toISOString();
+        const actor = prev.settings.analystName;
+        return {
+          ...prev,
+          alerts: prev.alerts.map((a) => {
+            if (!idSet.has(a.id)) return a;
+            return {
+              ...a,
+              assignedTo: target,
+              activityTimeline: [
+                ...a.activityTimeline,
+                {
+                  id: `tl-asg-${Date.now()}-${a.id}`,
+                  timestamp: nowIso,
+                  actor,
+                  action: `Assigned to ${target}`,
+                  detail: `Ownership updated in Alert Center.`,
+                },
+              ],
+            };
+          }),
+        };
+      });
+      pushToast(
+        `Assigned ${alertIds.length} alert${alertIds.length === 1 ? '' : 's'} to ${target}`,
+        'info'
+      );
+    },
+    [pushToast]
+  );
+
+  const markAlertsRead = useCallback((alertIds: string[]) => {
+    if (alertIds.length === 0) return;
+    setState((prev) => {
+      const readSet = new Set(prev.alertCenterReadIds || []);
+      for (const id of alertIds) readSet.add(id);
+      return {
+        ...prev,
+        alertCenterReadIds: Array.from(readSet).slice(-300),
+      };
+    });
+  }, []);
+
+  const markAllAlertsRead = useCallback(() => {
+    setState((prev) => ({
+      ...prev,
+      alertCenterReadIds: Array.from(
+        new Set([...(prev.alertCenterReadIds || []), ...prev.alerts.map((a) => a.id)])
+      ).slice(-300),
+    }));
+    pushToast('All alerts marked as read', 'info');
+  }, [pushToast]);
+
+  const addAlertSuppression = useCallback(
+    (rule: Omit<AlertSuppressionRule, 'id' | 'createdAt' | 'createdBy'>) => {
+      const cleanVal = rule.matchValue.trim();
+      if (!cleanVal) return;
+      setState((prev) => {
+        const newRule: AlertSuppressionRule = {
+          ...rule,
+          matchValue: cleanVal,
+          reason: rule.reason.trim() || 'Muted by SOC L1 analyst',
+          id: `sup-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          createdAt: new Date().toISOString(),
+          createdBy: prev.settings.analystName,
+        };
+        return {
+          ...prev,
+          alertSuppressions: [newRule, ...(prev.alertSuppressions || [])],
+        };
+      });
+      pushToast(`Suppression rule added for "${cleanVal}"`, 'success');
+    },
+    [pushToast]
+  );
+
+  const removeAlertSuppression = useCallback(
+    (ruleId: string) => {
+      setState((prev) => ({
+        ...prev,
+        alertSuppressions: (prev.alertSuppressions || []).filter((r) => r.id !== ruleId),
+      }));
+      pushToast('Suppression rule removed', 'info');
+    },
+    [pushToast]
+  );
+
   const performThreatIntelLookup = useCallback(
     (rawIndicator: string): ThreatIntelDossier => {
       const indicator = rawIndicator.trim();
@@ -574,6 +788,40 @@ export const SocProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     },
     [state.threatIntelDossiers]
   );
+
+  const saveThreatIntelDossier = useCallback((dossier: ThreatIntelDossier) => {
+    setState((prev) => {
+      const existingKey = Object.keys(prev.threatIntelDossiers).find(
+        (k) => k.toLowerCase() === dossier.indicator.toLowerCase()
+      );
+      const preservedNotes = existingKey
+        ? prev.threatIntelDossiers[existingKey].analystNotes
+        : dossier.analystNotes;
+      const merged: ThreatIntelDossier = {
+        ...dossier,
+        analystNotes: preservedNotes,
+        lastQueried: new Date().toISOString(),
+      };
+      const historyItem = {
+        id: `th-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        indicator: merged.indicator,
+        type: merged.type || detectIocType(merged.indicator),
+        riskLevel: merged.riskLevel,
+        timestamp: merged.lastQueried,
+      };
+      const deduped = prev.threatIntelHistory.filter(
+        (h) => h.indicator.toLowerCase() !== merged.indicator.toLowerCase()
+      );
+      return {
+        ...prev,
+        threatIntelDossiers: {
+          ...prev.threatIntelDossiers,
+          [merged.indicator]: merged,
+        },
+        threatIntelHistory: [historyItem, ...deduped].slice(0, 25),
+      };
+    });
+  }, []);
 
   const addThreatIntelNote = useCallback(
     (indicator: string, content: string) => {
@@ -1181,6 +1429,43 @@ export const SocProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveNav('assistant');
   }, []);
 
+  const analyzeUrlAndNavigate = useCallback(
+    (params: { url: string; method?: string; statusCode?: string; sourceLabel?: string }) => {
+      setPendingUrlAnalysis(params);
+      setActiveNav('url-analysis');
+    },
+    []
+  );
+
+  const saveUrlAnalysisRecord = useCallback(
+    (record: Omit<UrlAnalysisRecord, 'id' | 'timestamp'>) => {
+      setState((prev) => {
+        const current = prev.urlAnalysisHistory || [];
+        const entry: UrlAnalysisRecord = {
+          ...record,
+          id: `url-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          timestamp: new Date().toISOString(),
+        };
+        const deduped = current.filter(
+          (item) => !(item.url === record.url && item.method === record.method && item.statusCode === record.statusCode)
+        );
+        return {
+          ...prev,
+          urlAnalysisHistory: [entry, ...deduped].slice(0, 30),
+        };
+      });
+    },
+    []
+  );
+
+  const clearUrlAnalysisHistory = useCallback(() => {
+    setState((prev) => ({
+      ...prev,
+      urlAnalysisHistory: [],
+    }));
+    pushToast('URL analysis history cleared', 'info');
+  }, [pushToast]);
+
   return (
     <SocContext.Provider
       value={{
@@ -1201,16 +1486,28 @@ export const SocProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPendingEscalationIncidentId,
         pendingAssistantContext,
         setPendingAssistantContext,
+        pendingUrlAnalysis,
+        setPendingUrlAnalysis,
         toasts,
         pushToast,
         dismissToast,
         openAlertInvestigation,
         openAlertsWithFilter,
         lookupIocAndNavigate,
+        analyzeUrlAndNavigate,
         openEscalationForIncident,
         askAiWithContext,
+        saveUrlAnalysisRecord,
+        clearUrlAnalysisHistory,
         updateAlertStatus,
         addAlertNote,
+        acknowledgeAlerts,
+        bulkUpdateAlertStatus,
+        assignAlerts,
+        markAlertsRead,
+        markAllAlertsRead,
+        addAlertSuppression,
+        removeAlertSuppression,
         injectSimulatedEvent,
         updateEventVerdict,
         addEventNote,
@@ -1218,6 +1515,7 @@ export const SocProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         attachEventToIncident,
         promoteEventToAlert,
         performThreatIntelLookup,
+        saveThreatIntelDossier,
         addThreatIntelNote,
         createIncident,
         createIncidentFromAlert,

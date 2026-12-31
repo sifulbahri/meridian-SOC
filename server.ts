@@ -2,6 +2,7 @@ import express, { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
+import net from 'net';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 
@@ -768,6 +769,310 @@ app.post('/api/securonix/queue/drain', (req: Request, res: Response) => {
     records: drained,
     count: drained.length,
     drainedAt: new Date().toISOString(),
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Threat Intelligence Enrichment Proxy (VirusTotal API v3 & AbuseIPDB API v2)
+// Keys are strictly read from process.env and never sent to the browser.
+// ---------------------------------------------------------------------------
+
+function classifyIoc(raw: string): 'IP' | 'SHA256' | 'SHA1' | 'MD5' | 'URL' | 'Domain' {
+  const value = raw.trim();
+  if (/^https?:\/\//i.test(value)) return 'URL';
+  if (net.isIP(value) !== 0) return 'IP';
+  if (/^[a-fA-F0-9]{64}$/.test(value)) return 'SHA256';
+  if (/^[a-fA-F0-9]{40}$/.test(value)) return 'SHA1';
+  if (/^[a-fA-F0-9]{32}$/.test(value)) return 'MD5';
+  return 'Domain';
+}
+
+function isValidDomainName(value: string): boolean {
+  return /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$/.test(value);
+}
+
+function isPrivateOrReservedIpv4(ip: string): boolean {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return false;
+  const [a, b] = parts;
+  if (a === 10 || a === 127 || a === 0) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  return false;
+}
+
+async function fetchJsonWithTimeout(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs = 10_000
+): Promise<{ ok: boolean; status: number; data: Record<string, unknown> | null; error?: string }> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers,
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    const contentType = res.headers.get('content-type') || '';
+    const data = contentType.toLowerCase().includes('json')
+      ? ((await res.json()) as Record<string, unknown>)
+      : null;
+    if (!res.ok) {
+      return { ok: false, status: res.status, data };
+    }
+    return { ok: true, status: res.status, data };
+  } catch (err: unknown) {
+    const e = err as { name?: string };
+    if (e?.name === 'AbortError') {
+      return { ok: false, status: 504, data: null, error: 'Upstream API request timed out.' };
+    }
+    return { ok: false, status: 502, data: null, error: 'Unable to reach upstream threat intelligence API.' };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+app.get('/api/threat-intel/status', (_req: Request, res: Response) => {
+  const virusTotalConfigured = Boolean((process.env.VIRUSTOTAL_API_KEY || '').trim());
+  const abuseIpDbConfigured = Boolean((process.env.ABUSEIPDB_API_KEY || '').trim());
+  res.json({
+    virusTotalConfigured,
+    abuseIpDbConfigured,
+    liveEnabled: virusTotalConfigured || abuseIpDbConfigured,
+  });
+});
+
+app.post('/api/threat-intel/enrich', async (req: Request, res: Response) => {
+  const rawIndicator =
+    typeof req.body?.indicator === 'string' ? req.body.indicator.trim() : '';
+
+  if (!rawIndicator || rawIndicator.length > 2048) {
+    res.status(400).json({ error: 'Provide a valid IP, domain, URL, or file hash (max 2048 characters).' });
+    return;
+  }
+
+  const iocType = classifyIoc(rawIndicator);
+  if (iocType === 'Domain' && !isValidDomainName(rawIndicator)) {
+    res.status(400).json({ error: 'Indicator format is invalid. Enter a valid IPv4/IPv6, domain, URL, MD5, SHA1, or SHA256 hash.' });
+    return;
+  }
+  if (iocType === 'URL') {
+    try {
+      const u = new URL(rawIndicator);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+        res.status(400).json({ error: 'URL indicator must use http:// or https://.' });
+        return;
+      }
+    } catch {
+      res.status(400).json({ error: 'Invalid URL indicator.' });
+      return;
+    }
+  }
+
+  const vtKey = (process.env.VIRUSTOTAL_API_KEY || '').trim();
+  const abuseKey = (process.env.ABUSEIPDB_API_KEY || '').trim();
+
+  if (!vtKey && !abuseKey) {
+    res.json({
+      mode: 'unconfigured',
+      indicator: rawIndicator,
+      type: iocType,
+      virusTotalConfigured: false,
+      abuseIpDbConfigured: false,
+      message:
+        'No live threat intelligence API keys configured. Add VIRUSTOTAL_API_KEY and/or ABUSEIPDB_API_KEY in Settings > Secrets.',
+    });
+    return;
+  }
+
+  const isPrivateIp = iocType === 'IP' && net.isIPv4(rawIndicator) && isPrivateOrReservedIpv4(rawIndicator);
+
+  let vtResult: {
+    status: 'live' | 'error' | 'not_configured' | 'skipped';
+    error?: string;
+    data?: Record<string, unknown>;
+  } = { status: vtKey ? 'skipped' : 'not_configured' };
+
+  let abuseResult: {
+    status: 'live' | 'error' | 'not_configured' | 'skipped';
+    error?: string;
+    data?: Record<string, unknown>;
+  } = { status: abuseKey ? 'skipped' : 'not_configured' };
+
+  if (isPrivateIp) {
+    vtResult = { status: 'skipped', error: 'Private RFC1918/reserved IP addresses are not queried against VirusTotal.' };
+    abuseResult = { status: 'skipped', error: 'Private RFC1918/reserved IP addresses are not queried against AbuseIPDB.' };
+  } else {
+    const tasks: Promise<void>[] = [];
+
+    if (vtKey) {
+      tasks.push(
+        (async () => {
+          let vtUrl = '';
+          if (iocType === 'IP') {
+            vtUrl = `https://www.virustotal.com/api/v3/ip_addresses/${encodeURIComponent(rawIndicator)}`;
+          } else if (iocType === 'Domain') {
+            vtUrl = `https://www.virustotal.com/api/v3/domains/${encodeURIComponent(rawIndicator)}`;
+          } else if (iocType === 'MD5' || iocType === 'SHA1' || iocType === 'SHA256') {
+            vtUrl = `https://www.virustotal.com/api/v3/files/${encodeURIComponent(rawIndicator)}`;
+          } else {
+            const urlId = Buffer.from(rawIndicator, 'utf8')
+              .toString('base64')
+              .replace(/\+/g, '-')
+              .replace(/\//g, '_')
+              .replace(/=+$/g, '');
+            vtUrl = `https://www.virustotal.com/api/v3/urls/${encodeURIComponent(urlId)}`;
+          }
+
+          const resp = await fetchJsonWithTimeout(vtUrl, {
+            Accept: 'application/json',
+            'x-apikey': vtKey,
+          });
+
+          if (!resp.ok || !resp.data) {
+            const msg =
+              resp.status === 401 || resp.status === 403
+                ? 'VirusTotal rejected VIRUSTOTAL_API_KEY (401/403). Verify it in Settings > Secrets.'
+                : resp.status === 404
+                  ? 'Indicator not found in VirusTotal database.'
+                  : resp.status === 429
+                    ? 'VirusTotal API rate limit exceeded (429). Retry shortly.'
+                    : resp.error || `VirusTotal returned HTTP ${resp.status}.`;
+            vtResult = { status: 'error', error: msg };
+            return;
+          }
+
+          const rootData = (resp.data.data || {}) as Record<string, unknown>;
+          const attrs = (rootData.attributes || {}) as Record<string, unknown>;
+          const stats = (attrs.last_analysis_stats || {}) as Record<string, number>;
+          const resultsMap = (attrs.last_analysis_results || {}) as Record<string, Record<string, unknown>>;
+
+          const malicious = Number(stats.malicious) || 0;
+          const suspicious = Number(stats.suspicious) || 0;
+          const harmless = Number(stats.harmless) || 0;
+          const undetected = Number(stats.undetected) || 0;
+          const totalEngines = malicious + suspicious + harmless + undetected;
+
+          const vendorsAll = Object.entries(resultsMap).map(([engine, entry]) => ({
+            engine,
+            verdict:
+              entry.category === 'malicious' || entry.category === 'suspicious'
+                ? (entry.category as 'malicious' | 'suspicious')
+                : entry.category === 'harmless'
+                  ? ('clean' as const)
+                  : ('undetected' as const),
+            category: String(entry.result || entry.category || 'clean'),
+          }));
+          // Prioritize flagged engines first, cap to 16 rows
+          vendorsAll.sort((a, b) => {
+            const rank = (v: string) => (v === 'malicious' ? 0 : v === 'suspicious' ? 1 : v === 'clean' ? 2 : 3);
+            return rank(a.verdict) - rank(b.verdict);
+          });
+
+          const rawCategories = attrs.categories;
+          const categories =
+            rawCategories && typeof rawCategories === 'object'
+              ? Array.from(new Set(Object.values(rawCategories as Record<string, string>))).slice(0, 8)
+              : [];
+
+          const lastAnalysisTs = Number(attrs.last_analysis_date);
+          const firstSeenTs = Number(attrs.first_submission_date || attrs.whois_date);
+
+          vtResult = {
+            status: 'live',
+            data: {
+              reputationScore: Number(attrs.reputation) || 0,
+              malicious,
+              suspicious,
+              harmless,
+              undetected,
+              totalEngines: totalEngines || 0,
+              categories: categories.length > 0 ? categories : ['Uncategorized'],
+              firstSeen:
+                Number.isFinite(firstSeenTs) && firstSeenTs > 0
+                  ? new Date(firstSeenTs * 1000).toISOString().slice(0, 10)
+                  : 'N/A',
+              lastAnalysis:
+                Number.isFinite(lastAnalysisTs) && lastAnalysisTs > 0
+                  ? new Date(lastAnalysisTs * 1000).toISOString().slice(0, 10)
+                  : new Date().toISOString().slice(0, 10),
+              vendors: vendorsAll.slice(0, 16),
+              asOwner: typeof attrs.as_owner === 'string' ? attrs.as_owner : undefined,
+              country: typeof attrs.country === 'string' ? attrs.country : undefined,
+            },
+          };
+        })()
+      );
+    }
+
+    if (abuseKey && iocType === 'IP') {
+      tasks.push(
+        (async () => {
+          const abuseUrl = new URL('https://api.abuseipdb.com/api/v2/check');
+          abuseUrl.searchParams.set('ipAddress', rawIndicator);
+          abuseUrl.searchParams.set('maxAgeInDays', '90');
+          abuseUrl.searchParams.set('verbose', '');
+
+          const resp = await fetchJsonWithTimeout(abuseUrl.toString(), {
+            Accept: 'application/json',
+            Key: abuseKey,
+          });
+
+          if (!resp.ok || !resp.data) {
+            const msg =
+              resp.status === 401 || resp.status === 403
+                ? 'AbuseIPDB rejected ABUSEIPDB_API_KEY (401/403). Verify it in Settings > Secrets.'
+                : resp.status === 429
+                  ? 'AbuseIPDB API daily quota or rate limit exceeded (429).'
+                  : resp.error || `AbuseIPDB returned HTTP ${resp.status}.`;
+            abuseResult = { status: 'error', error: msg };
+            return;
+          }
+
+          const d = (resp.data.data || {}) as Record<string, unknown>;
+          abuseResult = {
+            status: 'live',
+            data: {
+              abuseConfidenceScore: Number(d.abuseConfidenceScore) || 0,
+              totalReports: Number(d.totalReports) || 0,
+              distinctUsers: Number(d.numDistinctUsers) || 0,
+              countryCode: typeof d.countryCode === 'string' ? d.countryCode : 'N/A',
+              countryName: typeof d.countryName === 'string' ? d.countryName : typeof d.countryCode === 'string' ? d.countryCode : 'Unknown',
+              isp: typeof d.isp === 'string' ? d.isp : 'Unknown ISP',
+              domain: typeof d.domain === 'string' ? d.domain : 'N/A',
+              usageType: typeof d.usageType === 'string' ? d.usageType : 'Unknown',
+              isWhitelisted: Boolean(d.isWhitelisted),
+              isTor: Boolean(d.isTor),
+              lastReportedAt:
+                typeof d.lastReportedAt === 'string' && d.lastReportedAt ? d.lastReportedAt : 'N/A',
+            },
+          };
+        })()
+      );
+    }
+
+    await Promise.all(tasks);
+  }
+
+  const anyLive = vtResult.status === 'live' || abuseResult.status === 'live';
+  const bothNeededAndLive =
+    iocType === 'IP'
+      ? vtResult.status === 'live' && abuseResult.status === 'live'
+      : vtResult.status === 'live';
+
+  res.json({
+    mode: isPrivateIp ? 'private-ip' : bothNeededAndLive ? 'live' : anyLive ? 'partial' : 'error',
+    indicator: rawIndicator,
+    type: iocType,
+    isPrivateIp,
+    virusTotalConfigured: Boolean(vtKey),
+    abuseIpDbConfigured: Boolean(abuseKey),
+    virusTotal: vtResult,
+    abuseIpDb: abuseResult,
+    queriedAt: new Date().toISOString(),
   });
 });
 
