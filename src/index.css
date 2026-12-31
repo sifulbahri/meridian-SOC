@@ -1,0 +1,202 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-soc-canvas: #0b101b;
+  --color-soc-surface: #111827;
+  --color-soc-surface-alt: #172033;
+  --color-soc-border: #1f2a3f;
+  --color-soc-border-strong: #2d3c59;
+  --color-soc-primary: #3b82f6;
+  --color-soc-primary-hover: #2563eb;
+  --color-soc-critical: #ef4444;
+  --color-soc-high: #f97316;
+  --color-soc-medium: #eab308;
+  --color-soc-low: #22c55e;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: #0b101b;
+    color: #f1f5f9;
+  }
+
+  button,
+  a,
+  select,
+  input,
+  textarea {
+    outline-color: #3b82f6;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom dark scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0b101b;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #243049;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #334363;
+}
+
+/* Smooth subtle fade for view transitions */
+@keyframes panelIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-panel-in {
+  animation: panelIn 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Print-to-PDF operational report formatting */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 14mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-surface {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    border-color: #cbd5e1 !important;
+    box-shadow: none !important;
+  }
+
+  .print-muted {
+    color: #475569 !important;
+  }
+
+  .print-heading {
+    color: #0f172a !important;
+  }
+}
+
+.print-only {
+  display: none;
+}
+
+/* Markdown prose inside AI Assistant */
+.soc-prose h1,
+.soc-prose h2,
+.soc-prose h3,
+.soc-prose h4 {
+  color: #f8fafc;
+  font-weight: 600;
+  margin-top: 1rem;
+  margin-bottom: 0.4rem;
+}
+
+.soc-prose h1 {
+  font-size: 1.05rem;
+}
+.soc-prose h2 {
+  font-size: 0.95rem;
+}
+.soc-prose h3 {
+  font-size: 0.875rem;
+}
+
+.soc-prose p {
+  margin-bottom: 0.55rem;
+  line-height: 1.6;
+}
+
+.soc-prose ul,
+.soc-prose ol {
+  margin: 0.35rem 0 0.65rem 1.25rem;
+  line-height: 1.55;
+}
+
+.soc-prose ul {
+  list-style-type: disc;
+}
+
+.soc-prose ol {
+  list-style-type: decimal;
+}
+
+.soc-prose li {
+  margin-bottom: 0.25rem;
+}
+
+.soc-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+  background: #0b101b;
+  border: 1px solid #1f2a3f;
+  padding: 0.1rem 0.35rem;
+  border-radius: 4px;
+  color: #93c5fd;
+}
+
+.soc-prose pre {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  background: #0b101b;
+  border: 1px solid #1f2a3f;
+  border-radius: 6px;
+  padding: 0.75rem;
+  overflow-x: auto;
+  margin: 0.5rem 0;
+  color: #e2e8f0;
+}
+
+.soc-prose pre code {
+  border: none;
+  padding: 0;
+  background: transparent;
+}
+
+.soc-prose strong {
+  color: #f8fafc;
+  font-weight: 600;
+}
+
+.soc-prose blockquote {
+  border-left: 2px solid #3b82f6;
+  padding-left: 0.75rem;
+  color: #cbd5e1;
+  margin: 0.5rem 0;
+}

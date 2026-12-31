@@ -1,0 +1,6 @@
+{
+  "name": "Meridian SOC",
+  "description": "Enterprise SOC Level 1 security operations dashboard, alert triage workspace, simulated threat intelligence platform, incident manager, SOC L2 escalation tracker, and live AI investigation assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
