@@ -14,6 +14,7 @@ import {
   IncidentStatus,
   IncidentTicket,
   NavSection,
+  SavedSpotterQuery,
   SecurityAlert,
   Severity,
   SocSettings,
@@ -68,6 +69,8 @@ interface SocContextValue {
   setPendingUrlAnalysis: (
     ctx: { url: string; method?: string; statusCode?: string; sourceLabel?: string } | null
   ) => void;
+  pendingSpotterQueryAlertId: string | null;
+  setPendingSpotterQueryAlertId: (id: string | null) => void;
   toasts: ToastItem[];
   pushToast: (title: string, type?: ToastItem['type']) => void;
   dismissToast: (id: string) => void;
@@ -82,12 +85,15 @@ interface SocContextValue {
     statusCode?: string;
     sourceLabel?: string;
   }) => void;
+  openSpotterQueryForAlert: (alertId: string) => void;
   openEscalationForIncident: (incidentId: string) => void;
   askAiWithContext: (label: string, text: string) => void;
 
-  // URL analysis history
+  // URL analysis & Spotter query history
   saveUrlAnalysisRecord: (record: Omit<UrlAnalysisRecord, 'id' | 'timestamp'>) => void;
   clearUrlAnalysisHistory: () => void;
+  saveSpotterQuery: (entry: Omit<SavedSpotterQuery, 'id' | 'timestamp'>) => void;
+  deleteSpotterQuery: (id: string) => void;
 
   // Alert mutations & Alert Center
   updateAlertStatus: (alertId: string, status: AlertStatus, reason?: string) => void;
@@ -110,6 +116,8 @@ interface SocContextValue {
   logEventToAlertTimeline: (alertId: string, eventId: string) => void;
   attachEventToIncident: (incidentId: string, eventId: string) => void;
   promoteEventToAlert: (eventId: string) => SecurityAlert | null;
+  deleteSiemEvents: (eventIds: string[]) => void;
+  clearHuaweiWafWorkspaceData: (includeAlerts?: boolean) => void;
 
   // Threat intel
   performThreatIntelLookup: (indicator: string) => ThreatIntelDossier;
@@ -196,6 +204,7 @@ function loadInitialState(): SocState {
       siemEvents: mergedEvents,
       importHistory: Array.isArray(parsed.importHistory) ? parsed.importHistory : [],
       urlAnalysisHistory: Array.isArray(parsed.urlAnalysisHistory) ? parsed.urlAnalysisHistory : [],
+      spotterQueryHistory: Array.isArray(parsed.spotterQueryHistory) ? parsed.spotterQueryHistory : [],
       alertCenterReadIds: Array.isArray(parsed.alertCenterReadIds) ? parsed.alertCenterReadIds : [],
       alertSuppressions: Array.isArray(parsed.alertSuppressions) ? parsed.alertSuppressions : [],
       alertStacks: Array.isArray(parsed.alertStacks) ? parsed.alertStacks : SEED_ALERT_STACKS,
@@ -242,6 +251,7 @@ export const SocProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     statusCode?: string;
     sourceLabel?: string;
   } | null>(null);
+  const [pendingSpotterQueryAlertId, setPendingSpotterQueryAlertId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   useEffect(() => {
@@ -1541,6 +1551,102 @@ export const SocProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     pushToast('URL analysis history cleared', 'info');
   }, [pushToast]);
 
+  const openSpotterQueryForAlert = useCallback((alertId: string) => {
+    setPendingSpotterQueryAlertId(alertId);
+    setActiveNav('securonix-query');
+  }, []);
+
+  const saveSpotterQuery = useCallback(
+    (entry: Omit<SavedSpotterQuery, 'id' | 'timestamp'>) => {
+      const cleanQuery = entry.query.trim();
+      if (!cleanQuery) return;
+      setState((prev) => {
+        const current = prev.spotterQueryHistory || [];
+        const record: SavedSpotterQuery = {
+          ...entry,
+          query: cleanQuery,
+          id: `sq-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          timestamp: new Date().toISOString(),
+        };
+        const deduped = current.filter((item) => item.query !== cleanQuery);
+        return {
+          ...prev,
+          spotterQueryHistory: [record, ...deduped].slice(0, 25),
+        };
+      });
+      pushToast('Securonix query saved to history', 'success');
+    },
+    [pushToast]
+  );
+
+  const deleteSpotterQuery = useCallback(
+    (id: string) => {
+      setState((prev) => ({
+        ...prev,
+        spotterQueryHistory: (prev.spotterQueryHistory || []).filter((q) => q.id !== id),
+      }));
+      pushToast('Saved query removed', 'info');
+    },
+    [pushToast]
+  );
+
+  const deleteSiemEvents = useCallback(
+    (eventIds: string[]) => {
+      if (eventIds.length === 0) return;
+      const removeSet = new Set(eventIds);
+      setState((prev) => ({
+        ...prev,
+        siemEvents: prev.siemEvents.filter((e) => !removeSet.has(e.id)),
+        alerts: prev.alerts.map((a) => ({
+          ...a,
+          relatedEventIds: a.relatedEventIds.filter((id) => !removeSet.has(id)),
+        })),
+      }));
+      pushToast(`Deleted ${eventIds.length} event${eventIds.length === 1 ? '' : 's'}`, 'info');
+    },
+    [pushToast]
+  );
+
+  const clearHuaweiWafWorkspaceData = useCallback(
+    (includeAlerts = false) => {
+      setState((prev) => {
+        const isWafEvent = (e: SocState['siemEvents'][number]) =>
+          e.integratedService === 'Huawei WAF' ||
+          e.sourceType === 'Huawei WAF' ||
+          e.eventType.toLowerCase().includes('waf') ||
+          e.summary.toLowerCase().includes('huawei waf');
+
+        const removedEventIds = new Set(prev.siemEvents.filter(isWafEvent).map((e) => e.id));
+        const nextEvents = prev.siemEvents.filter((e) => !removedEventIds.has(e.id));
+
+        const nextAlerts = includeAlerts
+          ? prev.alerts.filter(
+              (a) =>
+                a.integratedService !== 'Huawei WAF' &&
+                a.eventSourceType !== 'Huawei WAF' &&
+                !a.title.toLowerCase().includes('huawei waf')
+            )
+          : prev.alerts.map((a) => ({
+              ...a,
+              relatedEventIds: a.relatedEventIds.filter((id) => !removedEventIds.has(id)),
+            }));
+
+        return {
+          ...prev,
+          siemEvents: nextEvents,
+          alerts: nextAlerts,
+        };
+      });
+      pushToast(
+        includeAlerts
+          ? 'Deleted workspace Huawei WAF events and linked alerts'
+          : 'Deleted workspace Huawei WAF events',
+        'info'
+      );
+    },
+    [pushToast]
+  );
+
   return (
     <SocContext.Provider
       value={{
@@ -1563,6 +1669,8 @@ export const SocProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setPendingAssistantContext,
         pendingUrlAnalysis,
         setPendingUrlAnalysis,
+        pendingSpotterQueryAlertId,
+        setPendingSpotterQueryAlertId,
         toasts,
         pushToast,
         dismissToast,
@@ -1570,10 +1678,13 @@ export const SocProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         openAlertsWithFilter,
         lookupIocAndNavigate,
         analyzeUrlAndNavigate,
+        openSpotterQueryForAlert,
         openEscalationForIncident,
         askAiWithContext,
         saveUrlAnalysisRecord,
         clearUrlAnalysisHistory,
+        saveSpotterQuery,
+        deleteSpotterQuery,
         updateAlertStatus,
         addAlertNote,
         acknowledgeAlerts,
@@ -1592,6 +1703,8 @@ export const SocProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         logEventToAlertTimeline,
         attachEventToIncident,
         promoteEventToAlert,
+        deleteSiemEvents,
+        clearHuaweiWafWorkspaceData,
         performThreatIntelLookup,
         saveThreatIntelDossier,
         addThreatIntelNote,

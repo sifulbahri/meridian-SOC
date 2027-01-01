@@ -14,6 +14,8 @@ import {
   SearchCode,
   Settings,
   Shield,
+  ShieldAlert,
+  TerminalSquare,
   X,
 } from 'lucide-react';
 import { useSoc } from '../../context/SocContext';
@@ -40,6 +42,8 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'investigation', label: 'Alert Investigation', icon: SearchCode, group: 'Triage' },
   { id: 'threat-intel', label: 'Threat Intelligence', icon: Globe, group: 'Triage' },
   { id: 'url-analysis', label: 'URL Path Analysis', icon: Link2, group: 'Triage' },
+  { id: 'huawei-waf', label: 'Huawei WAF', icon: ShieldAlert, group: 'Triage' },
+  { id: 'securonix-query', label: 'Securonix Query', icon: TerminalSquare, group: 'Triage' },
   { id: 'incidents', label: 'Incident Management', icon: FileText, group: 'Response' },
   { id: 'escalations', label: 'Escalation to SOC L2', icon: ArrowUpRight, group: 'Response' },
   { id: 'reports', label: 'Reports & Analytics', icon: BarChart3, group: 'Governance' },
@@ -55,6 +59,8 @@ const NAV_TITLES: Record<NavSection, string> = {
   investigation: 'Alert Investigation',
   'threat-intel': 'Threat Intelligence',
   'url-analysis': 'URL Path Attack Analysis',
+  'huawei-waf': 'Huawei WAF Attack Analytics',
+  'securonix-query': 'Securonix Spotter Query Generator',
   incidents: 'Incident Management',
   escalations: 'Escalation to SOC L2',
   reports: 'Reports & Analytics',

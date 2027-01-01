@@ -13,6 +13,8 @@ import { AlertManagement } from './components/views/AlertManagement';
 import { AlertInvestigation } from './components/views/AlertInvestigation';
 import { ThreatIntelligence } from './components/views/ThreatIntelligence';
 import { UrlPathAnalysis } from './components/views/UrlPathAnalysis';
+import { HuaweiWafAnalytics } from './components/views/HuaweiWafAnalytics';
+import { SecuronixQueryGenerator } from './components/views/SecuronixQueryGenerator';
 import { IncidentManagement } from './components/views/IncidentManagement';
 import { EscalationManagement } from './components/views/EscalationManagement';
 import { ReportsAnalytics } from './components/views/ReportsAnalytics';
@@ -37,6 +39,10 @@ const ActiveWorkspace: React.FC = () => {
       return <ThreatIntelligence />;
     case 'url-analysis':
       return <UrlPathAnalysis />;
+    case 'huawei-waf':
+      return <HuaweiWafAnalytics />;
+    case 'securonix-query':
+      return <SecuronixQueryGenerator />;
     case 'incidents':
       return <IncidentManagement />;
     case 'escalations':

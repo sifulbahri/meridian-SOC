@@ -15,6 +15,7 @@ import {
   SearchCode,
   ShieldAlert,
   Square,
+  TerminalSquare,
   Trash2,
   UserX,
 } from 'lucide-react';
@@ -186,6 +187,7 @@ export const SecuronixStacksPanel: React.FC = () => {
     openAlertInvestigation,
     lookupIocAndNavigate,
     analyzeUrlAndNavigate,
+    openSpotterQueryForAlert,
     createIncidentFromAlert,
     askAiWithContext,
     bulkUpdateAlertStatus,
@@ -679,6 +681,14 @@ export const SecuronixStacksPanel: React.FC = () => {
                 </div>
 
                 <div className="flex items-center gap-2 flex-wrap shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openSpotterQueryForAlert(activePolicy.alerts[0].id)}
+                    className="px-3 py-1.5 text-xs font-medium rounded-md bg-[#0E1524] border border-[#1F2A3F] hover:border-[#3B82F6] text-[#93C5FD] inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <TerminalSquare className="w-3.5 h-3.5" />
+                    <span>Spotter Query</span>
+                  </button>
                   <button
                     type="button"
                     onClick={handleAskAiAboutPolicy}

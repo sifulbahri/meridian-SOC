@@ -71,6 +71,8 @@ export type NavSection =
   | 'investigation'
   | 'threat-intel'
   | 'url-analysis'
+  | 'huawei-waf'
+  | 'securonix-query'
   | 'incidents'
   | 'escalations'
   | 'reports'
@@ -368,9 +370,19 @@ export interface SocState {
   assistantMessages: AssistantMessage[];
   importHistory: ImportBatchRecord[];
   urlAnalysisHistory?: UrlAnalysisRecord[];
+  spotterQueryHistory?: SavedSpotterQuery[];
   alertCenterReadIds?: string[];
   alertSuppressions?: AlertSuppressionRule[];
   alertStacks?: AlertStack[];
   wafChecklistState?: Record<string, string[]>;
   settings: SocSettings;
+}
+
+export interface SavedSpotterQuery {
+  id: string;
+  label: string;
+  query: string;
+  index: string;
+  timestamp: string;
+  alertId?: string;
 }
